@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+python-dotenv
+google-genai
+firebase-admin
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-exporter-otlp-proto-http

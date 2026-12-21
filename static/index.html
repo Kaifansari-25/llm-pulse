@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLM Pulse — Real-Time LLM Observability &amp; Chat Console</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect x='1' y='1' width='26' height='26' rx='7' fill='%230E121A' stroke='%2338BDF8' stroke-width='2'/%3E%3Cpath d='M5 14.5h4l2.5-6 3.5 11 2.5-7 2 2H23' fill='none' stroke='%2310B981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect x="1" y="1" width="26" height="26" rx="7" fill="url(#pulseGrad)" fill-opacity="0.16" stroke="url(#pulseGrad)" stroke-width="1.4" />
+              <path d="M5.5 14.5H9.2L11.6 8.5L15.1 19.5L17.6 12.2L19.4 14.5H22.5" stroke="url(#pulseGrad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              <defs>
+                <linearGradient id="pulseGrad" x1="4" y1="4" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#38BDF8" />
+                  <stop offset="1" stop-color="#10B981" />
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">LLM Pulse</span>
+            <span class="brand-tag">Observability Console</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div id="apiStatusPill" class="status-pill status-loading" title="FastAPI Backend Health">
+          <span class="status-dot"></span>
+          <span id="apiStatusLabel">Connecting…</span>
+        </div>
+
+        <div id="cacheStatusPill" class="status-pill status-neutral" title="Firestore Write-Through Cache">
+          <span class="pill-key">Cache</span>
+          <span id="cacheStatusLabel" class="mono">—</span>
+        </div>
+
+        <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn-ghost" title="Open FastAPI Swagger UI">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="16" y1="13" x2="8" y2="13" />
+            <line x1="16" y1="17" x2="8" y2="17" />
+          </svg>
+          <span>API Docs</span>
+        </a>
+
+        <button id="themeToggleBtn" class="btn-icon" type="button" title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
+          <svg id="themeIconSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="5" />
+            <line x1="12" y1="1" x2="12" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="23" />
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
+            <line x1="1" y1="12" x2="3" y2="12" />
+            <line x1="21" y1="12" x2="23" y2="12" />
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+          </svg>
+          <svg id="themeIconMoon" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace">
+      <!-- Left: Chat & Streaming Console -->
+      <section class="chat-panel" aria-label="Chat Console">
+        <div class="panel-header">
+          <div class="panel-header-title">
+            <h1>Interactive Inference Console</h1>
+            <span class="subtle-meta">OTLP Traces → Tempo · Metrics → Prometheus · Logs → Firestore</span>
+          </div>
+          <div class="panel-header-actions">
+            <button id="refreshHistoryBtn" class="btn-subtle" type="button" title="Reload recent logs from Firestore">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10" />
+                <polyline points="1 20 1 14 7 14" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+              <span>Sync History</span>
+            </button>
+            <button id="clearChatBtn" class="btn-subtle" type="button" title="Clear local view">
+              Clear View
+            </button>
+          </div>
+        </div>
+
+        <!-- Messages Viewport -->
+        <div id="messagesContainer" class="messages-container">
+          <!-- Welcome / Quick Presets (shown when conversation is empty) -->
+          <div id="emptyState" class="empty-state">
+            <div class="empty-badge">Real-Time Telemetry Ready</div>
+            <h2>Test Gemini inference with live OpenTelemetry tracing</h2>
+            <p>
+              Every prompt emits a distributed trace (<code>firestore.read</code>,
+              <code>gemini.generate_content</code>, async <code>firestore.write</code>),
+              exports Prometheus token &amp; latency histograms, and logs structured JSON with a copyable
+              <code>trace_id</code>.
+            </p>
+
+            <div class="preset-grid">
+              <button
+                type="button"
+                class="preset-card"
+                data-mode="normal"
+                data-stream="true"
+                data-prompt="Explain how OpenTelemetry trace_id links Tempo spans and Loki logs in 3 crisp bullets."
+              >
+                <div class="preset-top">
+                  <span class="badge badge-normal">Normal · SSE</span>
+                  <span class="preset-arrow">→</span>
+                </div>
+                <div class="preset-title">Fast Streaming Reply</div>
+                <div class="preset-desc">Minimal thinking + live token streaming to observe TTFT and cache hits.</div>
+              </button>
+
+              <button
+                type="button"
+                class="preset-card"
+                data-mode="heavy"
+                data-stream="true"
+                data-prompt="Compare tail-based vs head-based distributed trace sampling for high-throughput LLM gateways."
+              >
+                <div class="preset-top">
+                  <span class="badge badge-heavy">Heavy · Reasoning</span>
+                  <span class="preset-arrow">→</span>
+                </div>
+                <div class="preset-title">Deep Reasoning Load</div>
+                <div class="preset-desc">Enables default thinking tokens &amp; 60 s timeout to inspect reasoning overhead.</div>
+              </button>
+
+              <button
+                type="button"
+                class="preset-card"
+                data-mode="normal"
+                data-stream="false"
+                data-prompt="Give a one-sentence summary of why background Firestore writes reduce p95 API latency."
+              >
+                <div class="preset-top">
+                  <span class="badge badge-json">Normal · JSON</span>
+                  <span class="preset-arrow">→</span>
+                </div>
+                <div class="preset-title">Standard JSON Benchmark</div>
+                <div class="preset-desc">Calls <code>POST /chat</code> to measure end-to-end non-streaming response time.</div>
+              </button>
+
+              <button
+                type="button"
+                class="preset-card preset-card-danger"
+                data-mode="error"
+                data-stream="false"
+                data-prompt="Simulate an upstream HTTP 429 rate-limit spike for Grafana alert verification."
+              >
+                <div class="preset-top">
+                  <span class="badge badge-error">Error · HTTP 429</span>
+                  <span class="preset-arrow">→</span>
+                </div>
+                <div class="preset-title">Simulate HTTP 429 Error</div>
+                <div class="preset-desc">Fires an error span, increments <code>llm_errors_total</code>, and logs JSON with <code>trace_id</code>.</div>
+              </button>
+            </div>
+          </div>
+
+          <div id="messagesList" class="messages-list"></div>
+        </div>
+
+        <!-- Docked Command Composer -->
+        <div class="composer-wrap">
+          <div class="composer-controls">
+            <div class="segmented" role="radiogroup" aria-label="Execution Mode">
+              <button type="button" class="seg-btn active" data-mode="normal" aria-pressed="true">
+                <span class="dot dot-normal"></span>Normal
+              </button>
+              <button type="button" class="seg-btn" data-mode="heavy" aria-pressed="false">
+                <span class="dot dot-heavy"></span>Heavy
+              </button>
+              <button type="button" class="seg-btn" data-mode="error" aria-pressed="false">
+                <span class="dot dot-error"></span>Simulate 429
+              </button>
+            </div>
+
+            <div class="transport-toggle">
+              <label class="switch" title="Toggle SSE streaming (/chat/stream) vs JSON (/chat)">
+                <input id="streamToggle" type="checkbox" checked />
+                <span class="switch-slider"></span>
+                <span id="transportLabel" class="switch-text mono">POST /chat/stream</span>
+              </label>
+            </div>
+          </div>
+
+          <form id="chatForm" class="composer-box">
+            <textarea
+              id="promptInput"
+              rows="1"
+              placeholder="Send a prompt to LLM Pulse… (Enter to send, Shift+Enter for newline)"
+              autocomplete="off"
+              required
+            ></textarea>
+            <div class="composer-actions">
+              <span id="liveTimer" class="live-timer mono hidden">0.00s</span>
+              <button id="stopBtn" type="button" class="btn-stop hidden" title="Abort active request">
+                Stop
+              </button>
+              <button id="sendBtn" type="submit" class="btn-primary">
+                <span>Send</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Right: Live Observability & Telemetry Sidebar -->
+      <aside class="telemetry-panel" aria-label="Live Telemetry">
+        <!-- KPI Summary Grid -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Requests</span>
+            <div class="kpi-value mono" id="kpiRequests">0</div>
+            <span class="kpi-sub mono" id="kpiRequestsSub">0 ok · 0 err</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Avg Latency</span>
+            <div class="kpi-value mono" id="kpiAvgLatency">—</div>
+            <span class="kpi-sub mono" id="kpiAvgTtft">TTFT —</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Total Tokens</span>
+            <div class="kpi-value mono" id="kpiTotalTokens">0</div>
+            <span class="kpi-sub mono" id="kpiTokenSplit">0 in · 0 out</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Success Rate</span>
+            <div class="kpi-value mono" id="kpiSuccessRate">—</div>
+            <span class="kpi-sub mono" id="kpiFallbacks">0 fallbacks</span>
+          </div>
+        </div>
+
+        <!-- Latency & TTFT Chart Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Latency &amp; TTFT Trend</h2>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-dot legend-total"></span>Total</span>
+              <span class="legend-item"><span class="legend-dot legend-ttft"></span>TTFT</span>
+            </div>
+          </div>
+          <div id="latencyChartWrap" class="chart-wrap">
+            <div class="chart-empty">Send requests to plot live latency &amp; TTFT.</div>
+          </div>
+        </div>
+
+        <!-- Active Trace Inspector -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Trace Inspector</h2>
+            <span id="inspectorStatusBadge" class="badge badge-neutral">Idle</span>
+          </div>
+
+          <div id="traceInspectorEmpty" class="inspector-empty">
+            Select any message or send a prompt to inspect its trace ID, routing path, and token breakdown.
+          </div>
+
+          <div id="traceInspectorBody" class="inspector-body hidden">
+            <div class="trace-id-row">
+              <span class="field-label">trace_id</span>
+              <div class="trace-id-copy">
+                <code id="inspTraceId" class="mono trace-code">—</code>
+                <button id="copyTraceBtn" class="btn-copy" type="button" title="Copy trace_id for Grafana Tempo / Loki">
+                  Copy
+                </button>
+              </div>
+            </div>
+
+            <div class="inspector-grid">
+              <div class="insp-cell">
+                <span class="field-label">Serving Model</span>
+                <span id="inspModel" class="mono cell-val">—</span>
+              </div>
+              <div class="insp-cell">
+                <span class="field-label">Routing</span>
+                <span id="inspRouting" class="cell-val">—</span>
+              </div>
+              <div class="insp-cell">
+                <span class="field-label">Duration</span>
+                <span id="inspDuration" class="mono cell-val">—</span>
+              </div>
+              <div class="insp-cell">
+                <span class="field-label">TTFT</span>
+                <span id="inspTtft" class="mono cell-val">—</span>
+              </div>
+            </div>
+
+            <!-- 3-Span Pipeline Visualizer -->
+            <div class="span-pipeline">
+              <span class="field-label">OpenTelemetry Span Pipeline</span>
+              <div class="span-steps">
+                <div class="span-step" id="spanReadStep">
+                  <span class="span-name mono">firestore.read</span>
+                  <span class="span-meta mono" id="spanReadMeta">cache</span>
+                </div>
+                <span class="span-arrow">→</span>
+                <div class="span-step" id="spanLlmStep">
+                  <span class="span-name mono">gemini.gen</span>
+                  <span class="span-meta mono" id="spanLlmMeta">—</span>
+                </div>
+                <span class="span-arrow">→</span>
+                <div class="span-step" id="spanWriteStep">
+                  <span class="span-name mono">firestore.write</span>
+                  <span class="span-meta mono">async bg</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Token Distribution Bar -->
+            <div class="token-breakdown">
+              <div class="token-breakdown-head">
+                <span class="field-label">Token Breakdown</span>
+                <span id="inspTotalTokens" class="mono">0 total</span>
+              </div>
+              <div class="token-bar" role="img" aria-label="Token breakdown bar">
+                <div id="barPrompt" class="token-seg seg-prompt" style="width: 0%"></div>
+                <div id="barCompletion" class="token-seg seg-completion" style="width: 0%"></div>
+                <div id="barThoughts" class="token-seg seg-thoughts" style="width: 0%"></div>
+              </div>
+              <div class="token-legend mono">
+                <span><i class="swatch swatch-prompt"></i>Prompt <b id="inspPromptTok">0</b></span>
+                <span><i class="swatch swatch-completion"></i>Output <b id="inspCompTok">0</b></span>
+                <span><i class="swatch swatch-thoughts"></i>Thoughts <b id="inspThoughtTok">0</b></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Model Failover & Circuit Breaker Monitor -->
+        <div class="card">
+          <div class="card-header">
+            <h2>Model Chain &amp; Circuit Breaker</h2>
+            <button id="refreshHealthBtn" class="btn-mini" type="button" title="Poll GET /health">
+              Refresh
+            </button>
+          </div>
+          <div id="circuitList" class="circuit-list">
+            <div class="chart-empty">Loading model chain from /health…</div>
+          </div>
+        </div>
+
+        <!-- Recent Traces Feed -->
+        <div class="card card-feed">
+          <div class="card-header">
+            <h2>Recent Requests</h2>
+            <span id="feedCount" class="mono subtle-count">0</span>
+          </div>
+          <div id="requestFeed" class="request-feed">
+            <div class="chart-empty">No requests recorded yet.</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+# Environment files & secrets
+.env
+.env.*
+*.env
+!.env.example
+
+# Firebase / Cloud credentials & keys
+*firebase*.json
+*serviceAccount*.json
+credentials.json
+*.pem
+*.key
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.DS_Store
+Thumbs.db
