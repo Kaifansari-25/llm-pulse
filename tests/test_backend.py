@@ -12,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import httpx
-from fastapi import BackgroundTasks
+from fastapi import BackgroundTasks, HTTPException
 from fastapi.responses import FileResponse
 from google.genai import errors as genai_errors
 from opentelemetry.sdk.metrics import MeterProvider
@@ -47,8 +47,8 @@ class _NoOpMetricExporter:
         pass
 
 
-# Patch external OTLP exporters and Firebase credentials before importing main
-# so tests run fast and cleanly in CI/offline environments without secrets.
+# Patch external OTLP exporters before importing main so tests run fast and
+# cleanly in CI/offline environments without requiring Firebase or OTLP secrets.
 with (
     patch(
         "opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter",
@@ -58,10 +58,6 @@ with (
         "opentelemetry.exporter.otlp.proto.http.metric_exporter.OTLPMetricExporter",
         return_value=_NoOpMetricExporter(),
     ),
-    patch("firebase_admin.credentials.Certificate", return_value=MagicMock()),
-    patch("firebase_admin.initialize_app", return_value=MagicMock()),
-    patch("firebase_admin.firestore.client", return_value=MagicMock()),
-    patch("pathlib.Path.exists", return_value=True),
 ):
     import main
 
@@ -297,6 +293,81 @@ class LLMPulseBackendTests(unittest.TestCase):
                 for s in spans
             )
         )
+        err_body = json.loads(r_err.body.decode())
+        self.assertIn("Simulated HTTP 429", err_body["error"])
+
+    def test_error_responses_are_sanitized(self) -> None:
+        # /chat failure must not leak raw internal exception details
+        self.fake_gemini.models.generate_content.side_effect = RuntimeError(
+            "INTERNAL_SECRET_KEY_12345 on host 10.0.0.42"
+        )
+        bg = BackgroundTasks()
+        res = main.chat(main.ChatRequest(prompt="Fail safely", mode="normal"), bg)
+        self.assertEqual(res.status_code, 502)
+        body = json.loads(res.body.decode())
+        self.assertNotIn("detail", body)
+        self.assertNotIn("INTERNAL_SECRET_KEY_12345", body["error"])
+        self.assertNotIn("10.0.0.42", body["error"])
+
+        # /chat/stream failure must not leak raw internal exception details
+        self.fake_gemini.models.generate_content_stream.side_effect = RuntimeError(
+            "INTERNAL_STREAM_SECRET_999"
+        )
+        bg_stream = BackgroundTasks()
+        stream_res = main.chat_stream(
+            main.ChatRequest(prompt="Stream fail safely", mode="normal"), bg_stream
+        )
+        frames = _consume_across_contexts(
+            stream_res.body_iterator.ag_frame.f_locals["iterator"]
+        )
+        events = _parse_sse(frames)
+        self.assertEqual([e[0] for e in events], ["start", "error"])
+        self.assertNotIn("detail", events[-1][1])
+        self.assertNotIn("INTERNAL_STREAM_SECRET_999", events[-1][1]["error"])
+
+        # /history failure must not leak raw Firestore exception text
+        self.fake_collection.order_by.return_value.limit.return_value.stream.side_effect = (
+            RuntimeError("INTERNAL_FIRESTORE_PATH=/secret/key.json")
+        )
+        hist = main.get_history(limit=5)
+        self.assertEqual(hist["items"], [])
+        self.assertEqual(hist["count"], 0)
+        self.assertNotIn("INTERNAL_FIRESTORE_PATH", hist["error"])
+
+    def test_missing_firestore_key_and_uninitialized_db_are_graceful(self) -> None:
+        with patch.object(
+            main, "FIREBASE_KEY_PATH", PROJECT_ROOT / "nonexistent-firebase-key.json"
+        ):
+            self.assertIsNone(main.init_firestore())
+
+        main.db = None
+        main.history_cache.clear()
+        h = main.health()
+        self.assertEqual(h["status"], "ok")
+        self.assertFalse(h["firestore_connected"])
+
+        hist = main.get_history(limit=5)
+        self.assertEqual(hist["items"], [])
+        self.assertEqual(hist["count"], 0)
+        self.assertIn("error", hist)
+
+        with self.assertRaises(HTTPException) as ctx:
+            main.chat(main.ChatRequest(prompt="No DB", mode="normal"), BackgroundTasks())
+        self.assertEqual(ctx.exception.status_code, 500)
+        self.assertEqual(
+            ctx.exception.detail["error"], "Failed to read context from Firestore"
+        )
+
+    def test_cors_origins_parsing_and_timeout_detection(self) -> None:
+        self.assertEqual(main.parse_cors_origins(None), ["*"])
+        self.assertEqual(main.parse_cors_origins("   "), ["*"])
+        self.assertEqual(
+            main.parse_cors_origins(" https://app.example.com , http://localhost:3000 , "),
+            ["https://app.example.com", "http://localhost:3000"],
+        )
+        self.assertTrue(main.is_timeout_exception(TimeoutError("timeout")))
+        self.assertTrue(main.is_timeout_exception(httpx.ReadTimeout("read timeout")))
+        self.assertFalse(main.is_timeout_exception(ValueError("unrelated error")))
 
 
 if __name__ == "__main__":

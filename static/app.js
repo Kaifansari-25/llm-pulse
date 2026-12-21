@@ -372,7 +372,7 @@
     if (state.selectedTraceId) {
       const found = recs.find((r) => r.trace_id === state.selectedTraceId);
       if (found) renderTraceInspector(found);
-    } else if (recs.length > 0) {
+    } else if (recs.length > 0 && recs[0].trace_id) {
       selectTrace(recs[0].trace_id);
     }
   }
@@ -520,7 +520,7 @@
       .slice(0, 20)
       .map((r) => {
         const ok = r.status_code >= 200 && r.status_code < 300;
-        const active = r.trace_id === state.selectedTraceId ? "active" : "";
+        const active = r.trace_id && r.trace_id === state.selectedTraceId ? "active" : "";
         return `
           <button type="button" class="feed-item ${active}" data-trace-id="${escapeHtml(r.trace_id || "")}">
             <span class="feed-status ${ok ? "ok" : "err"}">${r.status_code || 200}</span>
@@ -535,7 +535,9 @@
       .join("");
 
     el.requestFeed.querySelectorAll(".feed-item").forEach((btn) => {
-      btn.addEventListener("click", () => selectTrace(btn.dataset.traceId));
+      btn.addEventListener("click", () => {
+        if (btn.dataset.traceId) selectTrace(btn.dataset.traceId);
+      });
     });
   }
 
@@ -925,6 +927,7 @@
 
     state.abortController = new AbortController();
     setBusy(true);
+    const reqStart = performance.now();
 
     try {
       if (useStream) {
@@ -939,7 +942,7 @@
         mode,
         model: "client",
         status_code: isAbort ? 499 : 500,
-        duration_seconds: 0,
+        duration_seconds: (performance.now() - reqStart) / 1000,
         ttft_seconds: null,
         trace_id: null,
         prompt_tokens: 0,
@@ -947,12 +950,14 @@
         thoughts_tokens: 0,
         total_tokens: 0,
       };
+      state.records.unshift(errRec);
       finalizeAssistantBubble(
         bubble,
         errRec,
         "",
         isAbort ? "Request cancelled by user." : err?.message || "Network error"
       );
+      updateTelemetryUI();
     } finally {
       setBusy(false);
       fetchHealth();

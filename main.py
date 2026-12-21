@@ -17,7 +17,6 @@ load_dotenv(dotenv_path=BASE_DIR / ".env")
 
 import firebase_admin
 import httpx
-import httpx2
 import requests
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query as FastAPIQuery
 from fastapi.middleware.cors import CORSMiddleware
@@ -57,6 +56,16 @@ FIREBASE_KEY_PATH = (
     else BASE_DIR / _raw_firebase_key
 )
 FIRESTORE_COLLECTION = "chat_logs"
+
+
+def parse_cors_origins(raw_origins: str | None) -> list[str]:
+    if not raw_origins:
+        return ["*"]
+    origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    return origins or ["*"]
+
+
+CORS_ALLOW_ORIGINS = parse_cors_origins(os.getenv("CORS_ALLOW_ORIGINS"))
 
 MAX_HISTORY_MESSAGES = 3
 MAX_HISTORY_CHAR_LENGTH = 200
@@ -216,13 +225,27 @@ llm_fallbacks_total = meter.create_counter(
 # ---------------------------------------------------------------------------
 def init_firestore():
     if not FIREBASE_KEY_PATH.exists():
-        raise FileNotFoundError(
-            f"Firebase service account key not found at {FIREBASE_KEY_PATH}"
+        log_json(
+            logging.WARNING,
+            "Firebase service account key not found; Firestore features will remain unavailable until configured",
+            event="firestore_init_skipped",
+            firebase_key_path=str(FIREBASE_KEY_PATH),
         )
-    if not firebase_admin._apps:
-        cred = credentials.Certificate(str(FIREBASE_KEY_PATH))
-        firebase_admin.initialize_app(cred)
-    return firestore.client()
+        return None
+    try:
+        if not firebase_admin._apps:
+            cred = credentials.Certificate(str(FIREBASE_KEY_PATH))
+            firebase_admin.initialize_app(cred)
+        return firestore.client()
+    except Exception as exc:
+        log_json(
+            logging.ERROR,
+            "Failed to initialize Firebase Firestore client",
+            event="firestore_init_error",
+            firebase_key_path=str(FIREBASE_KEY_PATH),
+            error=str(exc),
+        )
+        return None
 
 
 def init_genai_client() -> genai.Client | None:
@@ -236,7 +259,7 @@ def init_genai_client() -> genai.Client | None:
     return genai.Client(api_key=api_key)
 
 
-db = init_firestore()
+db: Any = None
 gemini_client = init_genai_client()
 
 
@@ -366,6 +389,8 @@ model_circuit_breaker = ModelCircuitBreaker(
 
 
 def fetch_recent_history_from_firestore(limit: int) -> list[dict[str, Any]]:
+    if db is None:
+        raise RuntimeError("Firestore client is not initialized")
     docs = (
         db.collection(FIRESTORE_COLLECTION)
         .order_by("timestamp", direction=firestore.Query.DESCENDING)
@@ -377,6 +402,13 @@ def fetch_recent_history_from_firestore(limit: int) -> list[dict[str, Any]]:
 
 def warmup_firestore_cache() -> None:
     """Pre-warm the Firestore gRPC channel, OAuth token, and recent history cache."""
+    if db is None:
+        log_json(
+            logging.WARNING,
+            "Firestore client is not initialized; skipping warmup",
+            event="firestore_warmup_skipped",
+        )
+        return
     warmup_start = time.perf_counter()
     try:
         history = fetch_recent_history_from_firestore(MAX_HISTORY_MESSAGES)
@@ -403,13 +435,23 @@ def warmup_firestore_cache() -> None:
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global db
     log_json(logging.INFO, "Starting LLM Pulse backend", model=GEMINI_MODEL)
-    # Run warm-up asynchronously so slow Firestore handshakes never delay startup
-    threading.Thread(
-        target=warmup_firestore_cache,
-        name="firestore-warmup",
-        daemon=True,
-    ).start()
+    if db is None:
+        db = init_firestore()
+    if db is not None:
+        # Run warm-up asynchronously so slow Firestore handshakes never delay startup
+        threading.Thread(
+            target=warmup_firestore_cache,
+            name="firestore-warmup",
+            daemon=True,
+        ).start()
+    else:
+        log_json(
+            logging.WARNING,
+            "Skipping Firestore warmup because Firestore client is not initialized",
+            event="firestore_warmup_skipped",
+        )
     yield
     log_json(logging.INFO, "Shutting down LLM Pulse backend; flushing telemetry")
     tracer_provider.shutdown()
@@ -420,7 +462,7 @@ app = FastAPI(title="LLM Pulse Backend", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ALLOW_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -554,7 +596,6 @@ def is_timeout_exception(exc: Exception) -> bool:
         (
             TimeoutError,
             httpx.TimeoutException,
-            httpx2.TimeoutException,
             requests.exceptions.Timeout,
         ),
     ):
@@ -839,34 +880,35 @@ def handle_simulated_429(
     if end_root_span:
         root_span.end()
 
-    doc_ref = db.collection(FIRESTORE_COLLECTION).document()
-    doc_id = doc_ref.id
-    doc_payload = {
-        "prompt": request.prompt,
-        "mode": request.mode,
-        "model": GEMINI_MODEL,
-        "requested_model": GEMINI_MODEL,
-        "fallback_used": False,
-        "response": None,
-        "status": "error",
-        "status_code": 429,
-        "error": str(exc),
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "thoughts_tokens": 0,
-        "total_tokens": 0,
-        "duration_seconds": round(total_duration, 4),
-        "trace_id": trace_id,
-        "timestamp": firestore.SERVER_TIMESTAMP,
-    }
-    background_tasks.add_task(
-        persist_chat_log_background,
-        doc_ref=doc_ref,
-        doc_payload=doc_payload,
-        parent_context=parent_context,
-        trace_id=trace_id,
-        mode=request.mode,
-    )
+    doc_ref = db.collection(FIRESTORE_COLLECTION).document() if db is not None else None
+    doc_id = doc_ref.id if doc_ref is not None else None
+    if doc_ref is not None:
+        doc_payload = {
+            "prompt": request.prompt,
+            "mode": request.mode,
+            "model": GEMINI_MODEL,
+            "requested_model": GEMINI_MODEL,
+            "fallback_used": False,
+            "response": None,
+            "status": "error",
+            "status_code": 429,
+            "error": str(exc),
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "thoughts_tokens": 0,
+            "total_tokens": 0,
+            "duration_seconds": round(total_duration, 4),
+            "trace_id": trace_id,
+            "timestamp": firestore.SERVER_TIMESTAMP,
+        }
+        background_tasks.add_task(
+            persist_chat_log_background,
+            doc_ref=doc_ref,
+            doc_payload=doc_payload,
+            parent_context=parent_context,
+            trace_id=trace_id,
+            mode=request.mode,
+        )
 
     llm_errors_total.add(
         1,
@@ -968,11 +1010,16 @@ def record_llm_failure(
         duration_seconds=round(duration, 4),
         error=str(exc),
     )
-    public_error = (
-        f"Gemini request timed out after {timeout_seconds}s"
-        if timed_out
-        else str(exc)
-    )
+    if timed_out:
+        public_error = f"Gemini request timed out after {timeout_seconds}s"
+    elif error_type == "rate_limit_exceeded":
+        public_error = "Upstream LLM rate limit exceeded. Please try again later."
+    elif error_type == "service_unavailable":
+        public_error = (
+            "Upstream LLM service is temporarily unavailable. Please try again later."
+        )
+    else:
+        public_error = "Upstream LLM request failed. Please try again later."
     return status_code, public_error
 
 
@@ -1029,6 +1076,7 @@ def health() -> dict[str, Any]:
         "service": SERVICE,
         "model": GEMINI_MODEL,
         "fallback_models": MODEL_FALLBACK_CHAIN[1:],
+        "firestore_connected": db is not None,
         "cache_warm": history_cache.is_warm(),
         "circuit_breaker": model_circuit_breaker.snapshot(MODEL_FALLBACK_CHAIN),
     }
@@ -1037,6 +1085,17 @@ def health() -> dict[str, Any]:
 @app.get("/history")
 def get_history(limit: int = FastAPIQuery(default=10, ge=1, le=25)) -> dict[str, Any]:
     """Return recent chat & telemetry records from Firestore for the console UI."""
+    if db is None:
+        log_json(
+            logging.WARNING,
+            "History requested while Firestore is unavailable",
+            event="history_firestore_unavailable",
+        )
+        return {
+            "items": [],
+            "count": 0,
+            "error": "Chat history is currently unavailable",
+        }
     try:
         docs = (
             db.collection(FIRESTORE_COLLECTION)
@@ -1080,7 +1139,11 @@ def get_history(limit: int = FastAPIQuery(default=10, ge=1, le=25)) -> dict[str,
             event="history_read_error",
             error=str(exc),
         )
-        return {"items": [], "count": 0, "error": str(exc)}
+        return {
+            "items": [],
+            "count": 0,
+            "error": "Failed to load chat history. Please try again later.",
+        }
 
 
 @app.post("/chat")
@@ -1292,7 +1355,6 @@ def chat(request: ChatRequest, background_tasks: BackgroundTasks):
                     status_code=status_code,
                     content={
                         "error": public_error,
-                        "detail": str(exc),
                         "status_code": status_code,
                         "mode": request.mode,
                         "model": active_model,
@@ -1305,35 +1367,36 @@ def chat(request: ChatRequest, background_tasks: BackgroundTasks):
 
         # Child Span 3: firestore.write (off critical path via BackgroundTasks)
         total_duration = time.perf_counter() - start_time
-        doc_ref = db.collection(FIRESTORE_COLLECTION).document()
-        doc_id = doc_ref.id
-        doc_payload = {
-            "prompt": request.prompt,
-            "mode": request.mode,
-            "model": active_model,
-            "requested_model": GEMINI_MODEL,
-            "fallback_used": fallback_used,
-            "response": response_text,
-            "status": "success",
-            "status_code": 200,
-            "error": None,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "thoughts_tokens": thoughts_tokens,
-            "total_tokens": total_tokens,
-            "duration_seconds": round(total_duration, 4),
-            "trace_id": trace_id,
-            "timestamp": firestore.SERVER_TIMESTAMP,
-        }
+        doc_ref = db.collection(FIRESTORE_COLLECTION).document() if db is not None else None
+        doc_id = doc_ref.id if doc_ref is not None else None
         history_cache.prepend({"prompt": request.prompt, "response": response_text})
-        background_tasks.add_task(
-            persist_chat_log_background,
-            doc_ref=doc_ref,
-            doc_payload=doc_payload,
-            parent_context=root_ctx,
-            trace_id=trace_id,
-            mode=request.mode,
-        )
+        if doc_ref is not None:
+            doc_payload = {
+                "prompt": request.prompt,
+                "mode": request.mode,
+                "model": active_model,
+                "requested_model": GEMINI_MODEL,
+                "fallback_used": fallback_used,
+                "response": response_text,
+                "status": "success",
+                "status_code": 200,
+                "error": None,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "thoughts_tokens": thoughts_tokens,
+                "total_tokens": total_tokens,
+                "duration_seconds": round(total_duration, 4),
+                "trace_id": trace_id,
+                "timestamp": firestore.SERVER_TIMESTAMP,
+            }
+            background_tasks.add_task(
+                persist_chat_log_background,
+                doc_ref=doc_ref,
+                doc_payload=doc_payload,
+                parent_context=root_ctx,
+                trace_id=trace_id,
+                mode=request.mode,
+            )
 
         root_span.set_attribute("gen_ai.response.model", active_model)
         root_span.set_attribute("llm.fallback_used", fallback_used)
@@ -1435,8 +1498,8 @@ def chat_stream(request: ChatRequest, background_tasks: BackgroundTasks):
             end_root_span=True,
         )
 
-    doc_ref = db.collection(FIRESTORE_COLLECTION).document()
-    doc_id = doc_ref.id
+    doc_ref = db.collection(FIRESTORE_COLLECTION).document() if db is not None else None
+    doc_id = doc_ref.id if doc_ref is not None else None
     full_prompt = build_prompt_with_context(
         request.prompt, context_block, request.mode
     )
@@ -1675,35 +1738,36 @@ def chat_stream(request: ChatRequest, background_tasks: BackgroundTasks):
             history_cache.prepend(
                 {"prompt": request.prompt, "response": full_response}
             )
-            doc_payload = {
-                "prompt": request.prompt,
-                "mode": request.mode,
-                "model": active_model,
-                "requested_model": GEMINI_MODEL,
-                "fallback_used": fallback_used,
-                "response": full_response,
-                "status": "success",
-                "status_code": 200,
-                "error": None,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "thoughts_tokens": thoughts_tokens,
-                "total_tokens": total_tokens,
-                "ttft_seconds": (
-                    round(ttft_seconds, 4) if ttft_seconds is not None else None
-                ),
-                "duration_seconds": round(total_duration, 4),
-                "trace_id": trace_id,
-                "timestamp": firestore.SERVER_TIMESTAMP,
-            }
-            background_tasks.add_task(
-                persist_chat_log_background,
-                doc_ref=doc_ref,
-                doc_payload=doc_payload,
-                parent_context=root_ctx,
-                trace_id=trace_id,
-                mode=request.mode,
-            )
+            if doc_ref is not None:
+                doc_payload = {
+                    "prompt": request.prompt,
+                    "mode": request.mode,
+                    "model": active_model,
+                    "requested_model": GEMINI_MODEL,
+                    "fallback_used": fallback_used,
+                    "response": full_response,
+                    "status": "success",
+                    "status_code": 200,
+                    "error": None,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "thoughts_tokens": thoughts_tokens,
+                    "total_tokens": total_tokens,
+                    "ttft_seconds": (
+                        round(ttft_seconds, 4) if ttft_seconds is not None else None
+                    ),
+                    "duration_seconds": round(total_duration, 4),
+                    "trace_id": trace_id,
+                    "timestamp": firestore.SERVER_TIMESTAMP,
+                }
+                background_tasks.add_task(
+                    persist_chat_log_background,
+                    doc_ref=doc_ref,
+                    doc_payload=doc_payload,
+                    parent_context=root_ctx,
+                    trace_id=trace_id,
+                    mode=request.mode,
+                )
 
             root_span.set_attribute("gen_ai.response.model", active_model)
             root_span.set_attribute("llm.fallback_used", fallback_used)

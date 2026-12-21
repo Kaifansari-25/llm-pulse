@@ -1,6 +1,9 @@
 fastapi
 uvicorn
 python-dotenv
+pydantic
+httpx
+requests
 google-genai
 firebase-admin
 opentelemetry-api

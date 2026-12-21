@@ -95,11 +95,12 @@ Copy-Item .env.example .env
 ```
 
 Update `.env` with:
-- `GEMINI_API_KEY` — from [Google AI Studio](https://aistudio.google.com/)
+- `GEMINI_API_KEY` — your Google Gemini API key
 - `GOOGLE_APPLICATION_CREDENTIALS` — path to your Firebase Admin service account JSON (default: `firebase-key.json` in the project root)
 - `OTEL_EXPORTER_OTLP_ENDPOINT` & `OTEL_EXPORTER_OTLP_HEADERS` — your Grafana Cloud OTLP gateway URL and Base64 `Basic` auth header
+- `CORS_ALLOW_ORIGINS` *(optional)* — comma-separated list of allowed CORS origins (defaults to `*` for local development)
 
-> **Security:** `.env`, `.env.*`, `*firebase*.json`, `*serviceAccount*.json`, `credentials.json`, `*.pem`, and `*.key` are strictly excluded in `.gitignore`. Never commit credentials to Git.
+> **Security:** `.env`, `.env.*`, `*firebase*.json`, `*serviceAccount*.json`, `*service_account*.json`, `credentials.json`, `*.pem`, and `*.key` are strictly excluded in `.gitignore`. Never commit credentials to Git.
 
 ### 3. Start the Server
 ```powershell
